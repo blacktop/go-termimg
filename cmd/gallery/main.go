@@ -282,12 +282,17 @@ func (m model) View() string {
 		Height(panelHeight).
 		Render(m.list.View())
 
-	// Image preview panel
-	var rightPanelContent string
+	// Image preview panel. A graphics-protocol image is one escape sequence
+	// drawn over the empty panel. Halfblocks output and error messages are
+	// lines of text, which have to be laid out inside the panel.
+	var rightPanelContent, imageOverlay string
 	if m.imageWidget != nil {
-		// When showing an image, we don't need any viewport content
-		// The image will be drawn over the empty panel
-		rightPanelContent = ""
+		content, inline := m.renderImageForTUI(m.lastImageID)
+		if inline {
+			rightPanelContent = content
+		} else {
+			imageOverlay = m.imageOverlay(content)
+		}
 	} else {
 		// For non-images, errors, or loading states, use the viewport
 		rightPanelContent = m.viewport.View()
@@ -303,7 +308,7 @@ func (m model) View() string {
 	b.WriteString(panels)
 
 	// Append the image rendering commands AFTER the text UI has been built
-	b.WriteString(m.viewImage())
+	b.WriteString(imageOverlay)
 
 	// Navigation legend
 	legend := []string{
@@ -326,11 +331,12 @@ func (m model) View() string {
 	return b.String()
 }
 
-// renderImageForTUI renders an image using the best available protocol
-// renderImageForTUI renders an image and returns the raw escape sequence and its height in cells
-func (m *model) renderImageForTUI(filename string) (string, int) {
+// renderImageForTUI renders an image using the best available protocol. inline
+// reports that the result is text to lay out in the panel (Halfblocks output
+// or an error message) rather than a graphics command to draw over it.
+func (m *model) renderImageForTUI(filename string) (content string, inline bool) {
 	if m.imageWidget == nil {
-		return errorStyle.Render("No image widget available"), 0
+		return errorStyle.Render("No image widget available"), true
 	}
 
 	// Get the image widget size
@@ -342,7 +348,7 @@ func (m *model) renderImageForTUI(filename string) (string, int) {
 	if !found {
 		opened, err := termimg.Open(filename)
 		if err != nil {
-			return errorStyle.Render("Error opening image: " + err.Error()), 0
+			return errorStyle.Render("Error opening image: " + err.Error()), true
 		}
 		img = opened
 		m.renderImages[filename] = img
@@ -359,22 +365,19 @@ func (m *model) renderImageForTUI(filename string) (string, int) {
 	// Render the image to get the escape codes
 	rendered, err := img.Render()
 	if err != nil {
-		return errorStyle.Render("Failed to render image: " + err.Error()), 0
+		return errorStyle.Render("Failed to render image: " + err.Error()), true
 	}
 
-	// For graphics protocols, the text height is 0, but we need to move the cursor.
-	// The widget's height is the cell height we need to counteract.
-	return rendered, height
+	renderer, err := img.GetRenderer()
+	if err != nil {
+		return errorStyle.Render("Failed to get image renderer: " + err.Error()), true
+	}
+
+	return rendered, renderer.Protocol() == termimg.Halfblocks
 }
 
-func (m *model) viewImage() string {
-	if m.imageWidget == nil || m.imageError != nil {
-		return ""
-	}
-
-	// Get the raw rendering command for the image
-	imageCmd, _ := m.renderImageForTUI(m.lastImageID)
-
+// imageOverlay positions a graphics-protocol image command over the right panel.
+func (m *model) imageOverlay(imageCmd string) string {
 	// Get the position of the right panel to draw the image over it
 	// Title(1) + Margin(1) + Panel Border(1) + Panel Padding(1) = 4
 	imageY := 4
