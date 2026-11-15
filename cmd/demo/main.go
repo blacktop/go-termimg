@@ -20,6 +20,9 @@ func main() {
 		}
 	}
 
+	// Rendering never queries the terminal, so detect it here once.
+	termimg.QueryTerminalFeatures()
+
 	if len(os.Args) > 1 {
 		// If a file is provided, render it
 		renderFile(os.Args[1])

@@ -19,6 +19,10 @@ Main features:
 
 Basic Usage:
 
+	// Detect the terminal once at startup. Rendering never queries the
+	// terminal itself.
+	termimg.QueryTerminalFeatures()
+
 	// Simple one-liner
 	termimg.PrintFile("image.png")
 
@@ -47,7 +51,20 @@ Fluent API:
 
 Protocol Detection:
 
-	// Detect the best available protocol
+QueryTerminalFeatures is the only place the package reads from the terminal on
+its own. Call it once at startup, before a TUI framework takes over terminal
+input, or call SetTerminalFeatures with capabilities the host already knows.
+Rendering, DetectProtocol and the Supported helpers use that result; with
+neither, only environment variables are consulted, Auto falls back to
+halfblocks, and the cell size is an estimate rather than a measurement.
+
+The low-level query functions (ParallelProtocolDetection, TerminalQuerier,
+GetTerminalFontSize, GetITerm2CellSize, GetITerm2Variable and package csi)
+also read from the terminal, but only when called directly.
+
+	termimg.QueryTerminalFeatures()
+
+	// Best available protocol, from what is known
 	protocol := termimg.DetectProtocol()
 	switch protocol {
 	case termimg.Kitty:
@@ -93,6 +110,9 @@ Tmux Support:
 	termimg.ForceTmux(true)
 
 TUI Integration:
+
+	// Before starting the TUI:
+	termimg.QueryTerminalFeatures()
 
 	widget := termimg.NewImageWidget(termimg.New(img))
 	widget.SetSize(50, 25).SetProtocol(termimg.Auto)

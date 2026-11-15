@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"os"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -71,10 +72,15 @@ type DetectionResult struct {
 }
 
 // DetectionLog tracks detection attempts for debugging
-var detectionLog []DetectionResult
+var (
+	detectionLog   []DetectionResult
+	detectionLogMu sync.Mutex
+)
 
 // logDetection records a detection attempt
 func logDetection(protocol string, success bool, err error, fallback bool) {
+	detectionLogMu.Lock()
+	defer detectionLogMu.Unlock()
 	detectionLog = append(detectionLog, DetectionResult{
 		Protocol: protocol,
 		Success:  success,
@@ -85,11 +91,15 @@ func logDetection(protocol string, success bool, err error, fallback bool) {
 
 // GetDetectionLog returns the detection log for debugging
 func GetDetectionLog() []DetectionResult {
-	return detectionLog
+	detectionLogMu.Lock()
+	defer detectionLogMu.Unlock()
+	return slices.Clone(detectionLog)
 }
 
 // ClearDetectionLog clears the detection log
 func ClearDetectionLog() {
+	detectionLogMu.Lock()
+	defer detectionLogMu.Unlock()
 	detectionLog = nil
 }
 
@@ -100,6 +110,8 @@ type TerminalFeatures struct {
 	IsTmux      bool
 	IsScreen    bool
 
+	// Cell size in pixels. Measured when QueryTerminalFeatures could ask the
+	// terminal; otherwise an estimate based on the terminal's name.
 	FontWidth  int
 	FontHeight int
 
@@ -113,21 +125,28 @@ type TerminalFeatures struct {
 	TrueColor bool
 }
 
-// Global cache for terminal features
+// Terminal features known to the package. featuresMu is held for the whole of
+// a detection, so concurrent callers share one result and only one of them
+// queries the terminal.
 var (
+	// suppliedFeatures is configuration set by SetTerminalFeatures. It takes
+	// precedence over detection and is not a cache: nothing evicts it.
+	suppliedFeatures *TerminalFeatures
+	// cachedFeatures is the result of QueryTerminalFeatures.
 	cachedFeatures *TerminalFeatures
-	featuresCached bool
+	featuresMu     sync.Mutex
 )
 
-// featureGeneration counts feature-cache invalidations, so an Image can tell
-// that the protocol it resolved for Auto may no longer be the detected one.
+// featureGeneration counts changes to the known terminal features, so an
+// Image or widget can tell that what it resolved for Auto may be out of date.
 var featureGeneration atomic.Uint64
 
 // Cached environment checks
 var (
 	cachedTmux   bool
 	cachedScreen bool
-	envCheckOnce sync.Once
+	envCached    bool
+	envMu        sync.Mutex
 )
 
 // TerminalQuerier handles batched terminal queries for improved performance
@@ -137,7 +156,8 @@ type TerminalQuerier struct {
 	mu       sync.Mutex
 }
 
-// NewTerminalQuerier creates a new querier with terminal in raw mode
+// NewTerminalQuerier creates a new querier with terminal in raw mode. Its
+// queries read from the terminal.
 func NewTerminalQuerier() (*TerminalQuerier, error) {
 	tty, err := os.OpenFile("/dev/tty", os.O_RDWR, 0)
 	if err != nil {
@@ -234,15 +254,29 @@ func (tq *TerminalQuerier) Query(query string, timeout time.Duration) (string, e
 	}
 }
 
-// QueryTerminalFeatures performs unified terminal capability detection
+// QueryTerminalFeatures returns the terminal's capabilities, detecting them
+// on first use by writing queries to the terminal and reading its replies.
+//
+// It is the only place the package reads from the terminal on its own
+// initiative. Rendering, DetectProtocol and the *Supported helpers use what is
+// already known and never start detection themselves, so call this once at
+// startup, before a TUI framework takes over terminal input: a reply read by
+// the framework instead is lost and the capability is reported as missing.
+//
+// The low-level query functions also read from the terminal, but only when
+// the application calls them directly: ParallelProtocolDetection,
+// TerminalQuerier, TerminalFeatures.GetTerminalFontSize, GetITerm2CellSize,
+// GetITerm2Variable and the Query functions in pkg/csi. The same rule applies
+// to them: do not call them while something else is reading terminal input.
+//
+// After SetTerminalFeatures it returns the supplied features and does not
+// query the terminal.
 func QueryTerminalFeatures() *TerminalFeatures {
-	if featuresCached && cachedFeatures != nil {
-		return cachedFeatures
-	}
+	featuresMu.Lock()
+	defer featuresMu.Unlock()
 
-	// Check for bypass environment variable
-	if bypass := os.Getenv("TERMIMG_BYPASS_DETECTION"); bypass != "" {
-		return getBypassedFeatures(bypass)
+	if features := settledFeaturesLocked(); features != nil {
+		return features
 	}
 
 	features := &TerminalFeatures{
@@ -268,14 +302,103 @@ func QueryTerminalFeatures() *TerminalFeatures {
 	// True color support
 	features.TrueColor = detectTrueColorSupport(features.TermName, features.TermProgram)
 
-	// Cache the result
 	cachedFeatures = features
-	featuresCached = true
+	featureGeneration.Add(1)
 
+	return copyFeatures(features)
+}
+
+// SetTerminalFeatures supplies the terminal's capabilities and cell size
+// instead of detecting them. Use it when the host application owns terminal
+// input, for example a TUI that learned the features through its own input
+// loop.
+//
+// The features are copied and treated as configuration: every render and
+// query uses them, QueryTerminalFeatures no longer reads from the terminal,
+// and ClearFeatureCache does not remove them. FontWidth and FontHeight are the
+// cell size in pixels; leave both zero to use the default for the terminal.
+func SetTerminalFeatures(features TerminalFeatures) error {
+	if features.FontWidth < 0 || features.FontHeight < 0 {
+		return fmt.Errorf("invalid cell size %dx%d: FontWidth and FontHeight must not be negative",
+			features.FontWidth, features.FontHeight)
+	}
+	if (features.FontWidth == 0) != (features.FontHeight == 0) {
+		return fmt.Errorf("invalid cell size %dx%d: set both FontWidth and FontHeight, or leave both zero",
+			features.FontWidth, features.FontHeight)
+	}
+	if features.WindowCols < 0 || features.WindowRows < 0 {
+		return fmt.Errorf("invalid window size %dx%d: WindowCols and WindowRows must not be negative",
+			features.WindowCols, features.WindowRows)
+	}
+	if features.FontWidth == 0 {
+		features.FontWidth, features.FontHeight = getFontSizeFallback()
+	}
+
+	featuresMu.Lock()
+	defer featuresMu.Unlock()
+	suppliedFeatures = &features
+	featureGeneration.Add(1)
+	return nil
+}
+
+// knownTerminalFeatures returns what is known about the terminal without
+// reading from it: supplied features, else a detection result, else what the
+// environment implies. With nothing but the environment to go on, a terminal
+// that sets no recognised variable gets no graphics protocol, so Auto falls
+// back to Halfblocks, and the cell size is an estimate for the terminal named
+// by the environment rather than a measurement.
+func knownTerminalFeatures() *TerminalFeatures {
+	featuresMu.Lock()
+	defer featuresMu.Unlock()
+
+	if features := settledFeaturesLocked(); features != nil {
+		return features
+	}
+
+	termName, termProgram := os.Getenv("TERM"), os.Getenv("TERM_PROGRAM")
+	features := &TerminalFeatures{
+		TermName:       termName,
+		TermProgram:    termProgram,
+		IsTmux:         cachedInTmux(),
+		IsScreen:       cachedInScreen(),
+		KittyGraphics:  DetectKittyFromEnvironment(),
+		SixelGraphics:  DetectSixelFromEnvironment(),
+		ITerm2Graphics: DetectITerm2FromEnvironment(),
+		TrueColor:      detectTrueColorSupport(termName, termProgram),
+	}
+	features.FontWidth, features.FontHeight = getFontSizeFallback()
+	if cols, rows, err := term.GetSize(int(os.Stdout.Fd())); err == nil {
+		features.WindowCols = cols
+		features.WindowRows = rows
+	}
 	return features
 }
 
-// ParallelProtocolDetection performs all protocol detections concurrently
+// settledFeaturesLocked returns a copy of the supplied features, the cached
+// detection result, or the features forced by TERMIMG_BYPASS_DETECTION, in
+// that order, and nil when none of them exists. featuresMu must be held.
+func settledFeaturesLocked() *TerminalFeatures {
+	if suppliedFeatures != nil {
+		return copyFeatures(suppliedFeatures)
+	}
+	if cachedFeatures != nil {
+		return copyFeatures(cachedFeatures)
+	}
+	if bypass := os.Getenv("TERMIMG_BYPASS_DETECTION"); bypass != "" {
+		cachedFeatures = getBypassedFeatures(bypass)
+		return copyFeatures(cachedFeatures)
+	}
+	return nil
+}
+
+// copyFeatures returns a copy so callers cannot change the package's state.
+func copyFeatures(features *TerminalFeatures) *TerminalFeatures {
+	copied := *features
+	return &copied
+}
+
+// ParallelProtocolDetection performs all protocol detections concurrently.
+// It queries the terminal unless the environment already identifies it.
 func ParallelProtocolDetection() (kitty, sixel, iterm2 bool) {
 	// First check environment for quick wins
 	termProgram := os.Getenv("TERM_PROGRAM")
@@ -410,21 +533,23 @@ func ParallelProtocolDetection() (kitty, sixel, iterm2 bool) {
 	return
 }
 
-// KittySupported checks if the current terminal supports Kitty graphics protocol
+// KittySupported reports whether the terminal is known to support the Kitty
+// graphics protocol. Like SixelSupported and ITerm2Supported it does not query
+// the terminal; call QueryTerminalFeatures or SetTerminalFeatures first.
 func KittySupported() bool {
-	features := QueryTerminalFeatures()
+	features := knownTerminalFeatures()
 	return features.KittyGraphics
 }
 
 // SixelSupported checks if Sixel protocol is supported in the current environment
 func SixelSupported() bool {
-	features := QueryTerminalFeatures()
+	features := knownTerminalFeatures()
 	return features.SixelGraphics
 }
 
 // ITerm2Supported checks if iTerm2 inline images protocol are supported in the current environment
 func ITerm2Supported() bool {
-	features := QueryTerminalFeatures()
+	features := knownTerminalFeatures()
 	return features.ITerm2Graphics
 }
 
@@ -484,7 +609,8 @@ func (tf *TerminalFeatures) detectFeaturesFromQueries() error {
 	return nil
 }
 
-// GetTerminalFontSize query functions with short timeouts
+// GetTerminalFontSize queries the terminal for its cell size in pixels, with
+// short timeouts.
 func (tf *TerminalFeatures) GetTerminalFontSize() (width, height int, err error) {
 	switch {
 	case tf.ITerm2Graphics:
@@ -604,36 +730,48 @@ func isInteractiveTerminal() bool {
 	return term.IsTerminal(int(os.Stdin.Fd()))
 }
 
-// ClearFeatureCache clears the cached terminal features (mainly for testing)
+// ClearFeatureCache discards the result of QueryTerminalFeatures and the
+// cached environment checks, so the next QueryTerminalFeatures call detects
+// again. Features set with SetTerminalFeatures are configuration and are kept.
 func ClearFeatureCache() {
+	featuresMu.Lock()
+	defer featuresMu.Unlock()
+
 	featureGeneration.Add(1)
-	featuresCached = false
 	cachedFeatures = nil
+	// Cleared in the same critical section: a detection that starts after
+	// this must not read environment results from before it.
 	ClearEnvironmentCache()
 }
 
 // ClearEnvironmentCache clears cached environment checks (for testing)
 func ClearEnvironmentCache() {
-	// Note: sync.Once cannot be reset, so we create a new one
-	envCheckOnce = sync.Once{}
-	cachedTmux = false
-	cachedScreen = false
+	envMu.Lock()
+	defer envMu.Unlock()
+	envCached = false
 }
 
-// initEnvironmentCache initializes the environment cache
-func initEnvironmentCache() {
-	cachedTmux = inTmux()
-	cachedScreen = inScreen()
+// cachedEnvironment returns the cached tmux and screen checks, reading the
+// environment on first use.
+func cachedEnvironment() (tmux, screen bool) {
+	envMu.Lock()
+	defer envMu.Unlock()
+	if !envCached {
+		cachedTmux = inTmux()
+		cachedScreen = inScreen()
+		envCached = true
+	}
+	return cachedTmux, cachedScreen
 }
 
 func cachedInTmux() bool {
-	envCheckOnce.Do(initEnvironmentCache)
-	return cachedTmux
+	tmux, _ := cachedEnvironment()
+	return tmux
 }
 
 func cachedInScreen() bool {
-	envCheckOnce.Do(initEnvironmentCache)
-	return cachedScreen
+	_, screen := cachedEnvironment()
+	return screen
 }
 
 // getBypassedFeatures returns features based on the bypass protocol
@@ -667,8 +805,5 @@ func getBypassedFeatures(protocol string) *TerminalFeatures {
 		features.WindowRows = rows
 	}
 
-	// Cache and return
-	cachedFeatures = features
-	featuresCached = true
 	return features
 }

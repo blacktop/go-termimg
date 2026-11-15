@@ -1,5 +1,9 @@
 /*
-Package csi provides CSI (Control Sequence Introducer) query functions for terminal capabilities
+Package csi provides CSI (Control Sequence Introducer) query functions for terminal capabilities.
+
+Except for QueryWindowSize, these functions write a query to the terminal and
+read its reply. Do not call them while something else, such as a TUI
+framework, is reading terminal input.
 */
 package csi
 

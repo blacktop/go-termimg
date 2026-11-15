@@ -418,6 +418,12 @@ func main() {
 		}
 	}
 
+	// Detect the terminal before Bubble Tea starts reading input. Detection
+	// writes queries and reads the replies from the terminal; once the program
+	// is running its input reader takes those replies, the queries time out,
+	// and Auto falls back to Halfblocks. The result is cached for the session.
+	termimg.QueryTerminalFeatures()
+
 	p := tea.NewProgram(initialModel(), tea.WithAltScreen())
 	if _, err := p.Run(); err != nil {
 		log.Fatal(err)

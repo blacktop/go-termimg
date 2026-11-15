@@ -111,6 +111,9 @@ var rootCmd = &cobra.Command{
 			}
 		}
 
+		// Rendering never queries the terminal, so detect it here once.
+		termimg.QueryTerminalFeatures()
+
 		if detectOnly {
 			showDetectionInfo()
 			return nil

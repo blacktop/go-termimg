@@ -240,7 +240,7 @@ func DetectITerm2FromEnvironment() bool {
 
 // GetITerm2CellSize uses OSC 1337 ReportCellSize to get font dimensions.
 // Returns width and height in points, the pixels-per-point scale, and whether
-// the query succeeded.
+// the query succeeded. It reads the reply from the terminal.
 func GetITerm2CellSize() (float64, float64, float64, bool) {
 	var width, height, scale float64
 	// Send ReportCellSize query: ESC ] 1337 ; ReportCellSize BEL
@@ -295,6 +295,8 @@ func parseITerm2CellSize(response string) (width, height, scale float64, ok bool
 	return parsed[1], parsed[0], parsed[2], true
 }
 
+// GetITerm2Variable asks iTerm2 for a session variable with OSC 1337
+// ReportVariable. It reads the reply from the terminal.
 func GetITerm2Variable(variable string) (string, bool) {
 	// Use the generic query with a custom parser
 	var value string

@@ -482,7 +482,7 @@ func (i *Image) buildRenderOptions() RenderOptions {
 		Virtual:      i.virtual,
 		Dither:       i.dither,
 		DitherMode:   i.ditherMode,
-		features:     QueryTerminalFeatures(),
+		features:     knownTerminalFeatures(),
 	}
 	if i.sourceID != 0 {
 		opts.resizeCacheKey = fmt.Sprintf("%s#%d", i.path, i.sourceID)

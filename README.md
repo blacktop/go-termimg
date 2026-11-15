@@ -61,6 +61,11 @@ package main
 import "github.com/blacktop/go-termimg"
 
 func main() {
+    // Detect the terminal once at startup. Rendering never queries the
+    // terminal itself; without this it only uses environment hints and
+    // falls back to halfblocks.
+    termimg.QueryTerminalFeatures()
+
     // Simple one-liner
     termimg.PrintFile("image.png")
 
@@ -114,12 +119,27 @@ func (m model) View() string {
 }
 
 func main() {
+    // Detect before the TUI starts reading input: once it does, the
+    // terminal's replies go to the TUI and detection reports no support.
+    termimg.QueryTerminalFeatures()
+
     img := termimg.NewImageWidgetFromFile("image.png")
     img.SetSize(50, 25).SetProtocol(termimg.Auto)
 
     p := tea.NewProgram(model{widget: img})
     p.Run()
 }
+```
+
+If the host application already knows the terminal's capabilities, supply
+them instead and the package never reads from the terminal:
+
+```go
+err := termimg.SetTerminalFeatures(termimg.TerminalFeatures{
+    KittyGraphics: true,
+    FontWidth:     10, // cell size in pixels
+    FontHeight:    20,
+})
 ```
 
 ## Command Line Tools
@@ -179,19 +199,31 @@ Interactive features:
 
 ## Protocol Detection
 
+`QueryTerminalFeatures` is the only place the package queries the terminal on
+its own. Call it once at startup; rendering and the helpers below report from
+its cached result. The low-level query functions (`ParallelProtocolDetection`,
+`TerminalQuerier`, `GetTerminalFontSize`, `GetITerm2CellSize`,
+`GetITerm2Variable` and `pkg/csi`) also read from the terminal, but only when
+you call them yourself.
+
 ```go
-// Auto-detect best available protocol
+// Query the terminal and get detailed features
+features := termimg.QueryTerminalFeatures()
+fmt.Printf("Font size: %dx%d\n", features.FontWidth, features.FontHeight)
+
+// Best available protocol, from what is known
 protocol := termimg.DetectProtocol()
 
 // Check specific protocol support
 if termimg.KittySupported() {
     // Use Kitty features
 }
-
-// Get detailed terminal features
-features := termimg.QueryTerminalFeatures()
-fmt.Printf("Font size: %dx%d\n", features.FontWidth, features.FontHeight)
 ```
+
+Without a detection result or `SetTerminalFeatures`, these use environment
+variables only: `Auto` falls back to halfblocks when they give no hint, and
+the cell size is an estimate for the named terminal, not a measurement.
+An explicitly selected protocol is always used as given.
 
 ## Performance
 

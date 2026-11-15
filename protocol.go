@@ -40,10 +40,14 @@ func SupportedProtocols() string {
 // preferred order.  We try Kitty first (richest feature-set), then iTerm2
 // (mac-only but common), then Sixel (legacy but widely available).
 // Halfblocks is always available as the ultimate fallback.
+//
+// It reports from what is already known about the terminal and does not query
+// it; call QueryTerminalFeatures or SetTerminalFeatures first for a complete
+// answer.
 func DetermineProtocols() []Protocol {
 	protos := make([]Protocol, 0, 4)
 
-	features := QueryTerminalFeatures()
+	features := knownTerminalFeatures()
 
 	// Detection order: Kitty -> iTerm2 -> Sixel -> Halfblocks
 	if features.KittyGraphics {
@@ -61,7 +65,8 @@ func DetermineProtocols() []Protocol {
 	return protos
 }
 
-// DetectProtocol returns the first supported protocol
+// DetectProtocol returns the first supported protocol. Like DetermineProtocols
+// it does not query the terminal.
 func DetectProtocol() Protocol {
 	if protos := DetermineProtocols(); len(protos) > 0 {
 		return protos[0]
