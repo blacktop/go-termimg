@@ -14,6 +14,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 )
 
 func extractFirstKittyImageID(output string) (uint32, error) {
@@ -37,6 +38,18 @@ func extractFirstKittyImageID(output string) (uint32, error) {
 	}
 
 	return uint32(id), nil
+}
+
+// withoutTmux makes escape sequences render unwrapped for the duration of the
+// test, whatever environment the tests run in.
+func withoutTmux(t *testing.T) {
+	t.Helper()
+
+	wasTmuxForced := IsTmuxForced()
+	t.Cleanup(func() { ForceTmux(wasTmuxForced) })
+	ForceTmux(false)
+	t.Setenv("TMUX", "")
+	t.Setenv("TERM_PROGRAM", "")
 }
 
 func captureStdout(t *testing.T, fn func() error) (string, error) {
@@ -419,4 +432,74 @@ func TestCreatePlaceholderIncludesExtraDiacriticFor24BitIDs(t *testing.T) {
 func TestCreatePlaceholderIncludesExtraDiacriticFor32BitIDs(t *testing.T) {
 	placeholder := CreatePlaceholder(1, 2, 1)
 	assert.Equal(t, 4, utf8.RuneCountInString(placeholder), "32-bit IDs should include the high-byte diacritic")
+}
+
+func TestKittyClearSequenceTargetsOnlyOwnImage(t *testing.T) {
+	withoutTmux(t)
+
+	tests := []struct {
+		name     string
+		renderer *KittyRenderer
+		opts     ClearOptions
+		want     string
+	}{
+		{
+			name:     "nothing rendered leaves other images alone",
+			renderer: &KittyRenderer{},
+			want:     "",
+		},
+		{
+			name:     "last rendered image",
+			renderer: &KittyRenderer{lastID: 7},
+			want:     "\x1b_Ga=d,d=i,i=7\x1b\\",
+		},
+		{
+			name:     "explicit image id wins over last rendered",
+			renderer: &KittyRenderer{lastID: 7},
+			opts:     ClearOptions{ImageID: "42"},
+			want:     "\x1b_Ga=d,d=i,i=42\x1b\\",
+		},
+		{
+			name:     "image transmitted by number is deleted by number",
+			renderer: &KittyRenderer{lastID: 7, lastNumbered: 5},
+			want:     "\x1b_Ga=d,d=n,I=5\x1b\\",
+		},
+		{
+			name:     "all is opt-in",
+			renderer: &KittyRenderer{lastID: 7},
+			opts:     ClearOptions{All: true},
+			want:     "\x1b_Ga=d\x1b\\",
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			assert.Equal(t, tt.want, tt.renderer.clearSequence(tt.opts))
+		})
+	}
+}
+
+func TestSendFileClearsNumberedDeletionState(t *testing.T) {
+	withoutTmux(t)
+
+	renderer := &KittyRenderer{}
+	_, err := renderer.Render(image.NewRGBA(image.Rect(0, 0, 4, 4)), RenderOptions{
+		Width:    1,
+		Height:   1,
+		features: &TerminalFeatures{FontWidth: 8, FontHeight: 16},
+		KittyOpts: &KittyOptions{
+			ImageNum: 5,
+		},
+	})
+	require.NoError(t, err)
+	require.Equal(t, "\x1b_Ga=d,d=n,I=5\x1b\\", renderer.clearSequence(ClearOptions{}))
+
+	_, err = captureStdout(t, func() error {
+		return renderer.SendFile("image.png", RenderOptions{})
+	})
+	require.NoError(t, err)
+
+	assert.Equal(t, fmt.Sprintf("\x1b_Ga=d,d=i,i=%d\x1b\\", renderer.GetLastImageID()),
+		renderer.clearSequence(ClearOptions{}),
+		"the file image was sent with an explicit ID, so it is deleted by that ID")
 }

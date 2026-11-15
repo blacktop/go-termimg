@@ -91,10 +91,13 @@ var globalKittyImageNum uint32 = 1
 
 // KittyRenderer implements the Renderer interface for Kitty graphics protocol
 type KittyRenderer struct {
-	imageID   uint32
-	lastID    uint32
-	lastNum   uint32 // Last image number used for Unicode placeholders
-	chunkSize int
+	imageID uint32
+	lastID  uint32
+	lastNum uint32 // Last image number used for Unicode placeholders
+	// Image number of the last render when it was transmitted with I= and no
+	// image ID. The terminal picks that image's ID, so lastID does not name it.
+	lastNumbered uint32
+	chunkSize    int
 }
 
 // Protocol returns the protocol type
@@ -239,6 +242,7 @@ func (r *KittyRenderer) Render(img image.Image, opts RenderOptions) (string, err
 
 		r.lastNum = imageNum
 		r.lastID = imageNum
+		r.lastNumbered = 0
 
 		return output.String(), nil
 	}
@@ -370,6 +374,10 @@ func (r *KittyRenderer) Render(img image.Image, opts RenderOptions) (string, err
 	}
 
 	r.lastID = imageID
+	r.lastNumbered = 0
+	if kittyOpts != nil && kittyOpts.ImageNum > 0 {
+		r.lastNumbered = uint32(kittyOpts.ImageNum)
+	}
 	return output.String(), nil
 }
 
@@ -411,28 +419,38 @@ func (r *KittyRenderer) Print(img image.Image, opts RenderOptions) error {
 
 // Clear removes the image from the terminal
 func (r *KittyRenderer) Clear(opts ClearOptions) error {
+	output := r.clearSequence(opts)
+	if output == "" {
+		return nil
+	}
+	_, err := io.WriteString(os.Stdout, output)
+	return err
+}
+
+// clearSequence builds the delete command for Clear. Unless opts.All is set it
+// only targets one image, and returns "" when this renderer has not rendered
+// an image, so other images are left alone.
+func (r *KittyRenderer) clearSequence(opts ClearOptions) string {
 	var control string
 
-	if opts.All {
-		// Clear all images
+	switch {
+	case opts.All:
 		control = "a=d"
-	} else if opts.ImageID != "" {
-		// Clear specific image by ID
+	case opts.ImageID != "":
 		control = fmt.Sprintf("a=d,d=i,i=%s", opts.ImageID)
-	} else if r.lastID > 0 {
-		// Clear the last rendered image
+	case r.lastNumbered > 0:
+		control = fmt.Sprintf("a=d,d=n,I=%d", r.lastNumbered)
+	case r.lastID > 0:
 		control = fmt.Sprintf("a=d,d=i,i=%d", r.lastID)
-	} else {
-		// If no specific image to clear, clear all Kitty images
-		control = "a=d"
+	default:
+		return ""
 	}
 
 	output := fmt.Sprintf("\x1b_G%s\x1b\\", control)
 	if inTmux() {
 		output = wrapTmuxPassthrough(output)
 	}
-	_, err := io.WriteString(os.Stdout, output)
-	return err
+	return output
 }
 
 // generateUnicodePlaceholders generates Unicode placeholders for virtual images
@@ -526,6 +544,7 @@ func (r *KittyRenderer) SendFile(filePath string, opts RenderOptions) error {
 	// Generate unique image ID using atomic counter
 	imageID := atomic.AddUint32(&globalKittyImageID, 1)
 	r.lastID = imageID
+	r.lastNumbered = 0
 
 	// Build control parameters for file transfer (with quiet mode)
 	control := fmt.Sprintf("a=T,f=100,t=f,i=%d,q=1", imageID)
@@ -550,6 +569,17 @@ func (r *KittyRenderer) SendFile(filePath string, opts RenderOptions) error {
 	}
 	_, err := io.WriteString(os.Stdout, output)
 	return err
+}
+
+// kittyDeleteImageSequence deletes one image's placements and frees its data
+// (d=I). q=2 suppresses the terminal's reply so it cannot reach a host TUI's
+// input.
+func kittyDeleteImageSequence(imageID uint32) string {
+	output := fmt.Sprintf("\x1b_Ga=d,d=I,i=%d,q=2\x1b\\", imageID)
+	if inTmux() {
+		output = wrapTmuxPassthrough(output)
+	}
+	return output
 }
 
 // ClearVirtualImage explicitly deletes a virtual image by ID

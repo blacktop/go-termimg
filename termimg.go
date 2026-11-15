@@ -8,6 +8,7 @@ import (
 	_ "image/png"
 	"io"
 	"os"
+	"sync/atomic"
 )
 
 const (
@@ -39,9 +40,16 @@ type Image struct {
 	imageNum     int
 	useUnicode   bool // Use Unicode placeholders for Kitty (enables scrolling)
 
-	// Cached renderer
-	renderer Renderer
+	// Cached renderer, and the feature-cache generation it was resolved in
+	renderer           Renderer
+	rendererGeneration uint64
+
+	// Identity of the pixels this Image decoded itself, used to key the
+	// resize cache. Zero for caller-supplied images, which may be mutated.
+	sourceID uint64
 }
+
+var lastSourceID atomic.Uint64
 
 // ScaleMode defines how images should be scaled
 type ScaleMode int
@@ -101,6 +109,10 @@ type RenderOptions struct {
 
 	features *TerminalFeatures
 
+	// resizeCacheKey identifies the source pixels for the resize cache;
+	// empty disables caching.
+	resizeCacheKey string
+
 	// Protocol-specific options
 	KittyOpts  *KittyOptions
 	SixelOpts  *SixelOptions
@@ -141,6 +153,7 @@ func Open(path string) (*Image, error) {
 		path:      path,
 		protocol:  Auto,
 		scaleMode: ScaleAuto,
+		sourceID:  lastSourceID.Add(1),
 	}, nil
 }
 
@@ -159,6 +172,7 @@ func From(r io.Reader) (*Image, error) {
 		reader:    r,
 		protocol:  Auto,
 		scaleMode: ScaleAuto,
+		sourceID:  lastSourceID.Add(1),
 	}, nil
 }
 
@@ -230,8 +244,10 @@ func (i *Image) SizePixels(w, h int) *Image {
 
 // Protocol sets the rendering protocol to use
 func (i *Image) Protocol(p Protocol) *Image {
-	i.protocol = p
-	i.renderer = nil // Clear cached renderer
+	if i.protocol != p {
+		i.protocol = p
+		i.renderer = nil // The cached renderer belongs to the old protocol
+	}
 	return i
 }
 
@@ -409,6 +425,7 @@ func (i *Image) loadImage() (image.Image, error) {
 		}
 		i.Source = img
 		i.Bounds = img.Bounds()
+		i.sourceID = lastSourceID.Add(1)
 		return img, nil
 	}
 
@@ -420,6 +437,7 @@ func (i *Image) loadImage() (image.Image, error) {
 
 		i.Source = img
 		i.Bounds = img.Bounds()
+		i.sourceID = lastSourceID.Add(1)
 		return img, nil
 	}
 
@@ -428,8 +446,17 @@ func (i *Image) loadImage() (image.Image, error) {
 
 // getRenderer returns the appropriate renderer for the configured protocol
 func (i *Image) getRenderer() (Renderer, error) {
+	generation := featureGeneration.Load()
 	if i.renderer != nil {
-		return i.renderer, nil
+		if i.protocol != Auto || i.rendererGeneration == generation {
+			return i.renderer, nil
+		}
+		// Detection was invalidated since Auto was resolved. Keep the
+		// renderer, and its record of what it drew, if the answer is the same.
+		if DetectProtocol() == i.renderer.Protocol() {
+			i.rendererGeneration = generation
+			return i.renderer, nil
+		}
 	}
 
 	renderer, err := GetRenderer(i.protocol)
@@ -438,6 +465,7 @@ func (i *Image) getRenderer() (Renderer, error) {
 	}
 
 	i.renderer = renderer
+	i.rendererGeneration = generation
 	return renderer, nil
 }
 
@@ -455,6 +483,9 @@ func (i *Image) buildRenderOptions() RenderOptions {
 		Dither:       i.dither,
 		DitherMode:   i.ditherMode,
 		features:     QueryTerminalFeatures(),
+	}
+	if i.sourceID != 0 {
+		opts.resizeCacheKey = fmt.Sprintf("%s#%d", i.path, i.sourceID)
 	}
 
 	if i.protocol == Kitty || (i.protocol == Auto && opts.features.KittyGraphics) {

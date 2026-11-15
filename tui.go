@@ -3,10 +3,16 @@ package termimg
 import (
 	"fmt"
 	"image"
+	"io"
+	"os"
 	"strings"
 )
 
-// ImageWidget represents an image widget for TUI frameworks
+// ImageWidget represents an image widget for TUI frameworks.
+//
+// A widget owns the image it draws: it transmits under its own Kitty image ID
+// so Clear and re-renders delete only that image. An ImageNum set on the
+// source Image is therefore ignored by the widget.
 type ImageWidget struct {
 	image       *Image
 	width       int
@@ -16,11 +22,20 @@ type ImageWidget struct {
 	rendered    string
 	needsUpdate bool
 
+	// Feature-cache generation the cached output was rendered in. Detection
+	// decides the Auto protocol and the cell size, so output from an older
+	// generation is stale.
+	renderedGeneration uint64
+
 	// Virtual placement support
 	virtual bool
 	zIndex  int
 	imageID uint32
 	placed  bool
+
+	// Delete command for an image a re-render replaced, held until Render
+	// returns it or Clear writes it.
+	pendingRetire string
 }
 
 // NewImageWidget creates a new image widget from an Image
@@ -131,14 +146,34 @@ func (w *ImageWidget) GetPosition() (x, y int) {
 	return w.x, w.y
 }
 
-// Render returns the string representation of the image for the TUI
+// Render returns the string representation of the image for the TUI. When a
+// re-render replaced a Kitty image, the command that deletes the old image is
+// appended once and kept out of the cached output.
 func (w *ImageWidget) Render() (string, error) {
-	if !w.needsUpdate && w.rendered != "" {
+	output, err := w.render()
+	if err != nil {
+		return "", err
+	}
+	retire := w.pendingRetire
+	w.pendingRetire = ""
+	return output + retire, nil
+}
+
+// render transmits the image if the widget changed and returns the cached
+// output otherwise. It queues the delete command for an image it replaces.
+func (w *ImageWidget) render() (string, error) {
+	generation := featureGeneration.Load()
+	if !w.needsUpdate && w.rendered != "" && w.renderedGeneration == generation {
 		return w.rendered, nil
 	}
 
-	// Configure the image with widget settings
-	img := w.image.Protocol(w.protocol)
+	// Render a copy so the widget transmits under its own image ID. A
+	// caller-supplied ImageNum is dropped: Kitty can only delete "the newest
+	// image with that number", which is another widget's image as soon as two
+	// of them share the number.
+	img := cloneImage(w.image)
+	img.imageNum = 0
+	img = img.Protocol(w.protocol)
 
 	if w.width > 0 {
 		img = img.Width(w.width)
@@ -159,16 +194,23 @@ func (w *ImageWidget) Render() (string, error) {
 	}
 
 	w.rendered = output
+	w.renderedGeneration = generation
 	w.needsUpdate = false
 
-	// Store the image ID if this is a Kitty renderer
-	if w.protocol == Kitty && w.virtual {
-		renderer, err := img.GetRenderer()
-		if err == nil {
-			if kittyRenderer, ok := renderer.(*KittyRenderer); ok {
-				w.imageID = kittyRenderer.GetLastImageID()
-			}
-		}
+	// Record the Kitty image this widget just transmitted.
+	renderer, err := img.GetRenderer()
+	if err != nil {
+		return "", fmt.Errorf("failed to get image widget renderer: %w", err)
+	}
+	previousID := w.imageID
+	w.imageID = 0
+	if kittyRenderer, ok := renderer.(*KittyRenderer); ok {
+		w.imageID = kittyRenderer.GetLastImageID()
+	}
+
+	// Retire the image this render replaced, after the new one is transmitted.
+	if previousID != 0 && previousID != w.imageID {
+		w.pendingRetire += kittyDeleteImageSequence(previousID)
 	}
 
 	return output, nil
@@ -179,9 +221,25 @@ func (w *ImageWidget) Update() {
 	w.needsUpdate = true
 }
 
-// Clear clears the image from the terminal
+// Clear removes the image this widget last rendered from the terminal and
+// frees its data, leaving other images in place. Only the Kitty protocol can
+// delete a single image; a widget that has not rendered a Kitty image does
+// nothing. The next Render transmits the image again.
 func (w *ImageWidget) Clear() error {
-	return ClearAll()
+	sequence := w.pendingRetire
+	if w.imageID != 0 {
+		sequence += kittyDeleteImageSequence(w.imageID)
+	}
+	if sequence == "" {
+		return nil
+	}
+	if _, err := io.WriteString(os.Stdout, sequence); err != nil {
+		return fmt.Errorf("failed to clear image widget: %w", err)
+	}
+	w.pendingRetire = ""
+	w.imageID = 0
+	w.needsUpdate = true
+	return nil
 }
 
 // RenderVirtual renders the image with virtual placement and returns the placement string
@@ -190,9 +248,11 @@ func (w *ImageWidget) RenderVirtual() (string, error) {
 		return "", fmt.Errorf("virtual placement is only supported with Kitty protocol")
 	}
 
-	// First render the image with virtual placement
+	// First render the image with virtual placement. The transmit sequence is
+	// not part of the placement string, so a delete queued here stays pending
+	// for the next Render or Clear.
 	w.SetVirtual(true)
-	_, err := w.Render()
+	_, err := w.render()
 	if err != nil {
 		return "", err
 	}

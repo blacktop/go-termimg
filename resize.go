@@ -66,7 +66,10 @@ func (rc *ResizeCache) get(key string) image.Image {
 	return entry.image
 }
 
-// ResizeImage provides faster image resizing with caching and optimizations
+// ResizeImage provides faster image resizing with caching and optimizations.
+// path is the cache identity of img's pixels: two calls with the same path,
+// source size and target size return the same result, so the caller must pass
+// a value that is unique to the pixel content. An empty path disables caching.
 func ResizeImage(img image.Image, width, height uint, path string) image.Image {
 	bounds := img.Bounds()
 
@@ -75,10 +78,12 @@ func ResizeImage(img image.Image, width, height uint, path string) image.Image {
 		return img
 	}
 
-	// Check cache first using thread-safe get
+	cacheable := path != ""
 	cacheKey := generateCacheKey(width, height, path, bounds)
-	if cached := globalResizeCache.get(cacheKey); cached != nil {
-		return cached
+	if cacheable {
+		if cached := globalResizeCache.get(cacheKey); cached != nil {
+			return cached
+		}
 	}
 
 	// Use fastest interpolation for large images
@@ -96,8 +101,9 @@ func ResizeImage(img image.Image, width, height uint, path string) image.Image {
 	// Perform resize
 	resized := resize.Resize(width, height, img, interp)
 
-	// Cache result with LRU eviction
-	globalResizeCache.set(cacheKey, resized)
+	if cacheable {
+		globalResizeCache.set(cacheKey, resized)
+	}
 
 	return resized
 }

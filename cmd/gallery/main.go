@@ -37,6 +37,7 @@ type model struct {
 	list         list.Model
 	imageWidget  *termimg.ImageWidget
 	widgetCache  map[string]*termimg.ImageWidget
+	renderImages map[string]*termimg.Image
 	viewport     viewport.Model
 	width        int
 	height       int
@@ -144,9 +145,10 @@ func initialModel() model {
 	l.SetDelegate(delegate)
 
 	return model{
-		list:        l,
-		widgetCache: make(map[string]*termimg.ImageWidget),
-		viewport:    viewport.New(0, 0),
+		list:         l,
+		widgetCache:  make(map[string]*termimg.ImageWidget),
+		renderImages: make(map[string]*termimg.Image),
+		viewport:     viewport.New(0, 0),
 	}
 }
 
@@ -163,9 +165,7 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		case "ctrl+c", "q", "esc":
 			// Clear images when using virtual mode
 			if m.virtualMode {
-				for _, widget := range m.widgetCache {
-					widget.Clear()
-				}
+				termimg.ClearAll()
 			}
 			return m, tea.Quit
 		case "v":
@@ -173,19 +173,16 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			if termimg.KittySupported() {
 				m.virtualMode = !m.virtualMode
 				// Clear cache to force re-render
-				for _, widget := range m.widgetCache {
-					widget.Clear()
-				}
+				termimg.ClearAll()
 				m.widgetCache = make(map[string]*termimg.ImageWidget)
+				m.renderImages = make(map[string]*termimg.Image)
 				m.lastImageID = ""
 			}
 		case "g":
 			// Toggle grid view
 			m.gridView = !m.gridView
 			if m.virtualMode {
-				for _, widget := range m.widgetCache {
-					widget.Clear()
-				}
+				termimg.ClearAll()
 			}
 		default:
 			// Let the list handle all other key events (navigation, etc.)
@@ -339,19 +336,19 @@ func (m *model) renderImageForTUI(filename string) (string, int) {
 	// Get the image widget size
 	width, height := m.imageWidget.GetSize()
 
-	// Create a new image instance for rendering
-	img, err := termimg.Open(filename)
-	if err != nil {
-		return errorStyle.Render("Error opening image: " + err.Error()), 0
+	// Decode each file once: View runs every frame, and a fresh Open per
+	// frame would also miss the resize cache every time.
+	img, found := m.renderImages[filename]
+	if !found {
+		opened, err := termimg.Open(filename)
+		if err != nil {
+			return errorStyle.Render("Error opening image: " + err.Error()), 0
+		}
+		img = opened
+		m.renderImages[filename] = img
 	}
 
-	// Configure dimensions
-	if width > 0 {
-		img = img.Width(width)
-	}
-	if height > 0 {
-		img = img.Height(height)
-	}
+	img = img.Width(width).Height(height)
 
 	// Apply virtual mode if enabled
 	if m.virtualMode && termimg.KittySupported() {
@@ -413,6 +410,12 @@ func main() {
 
 	if err := os.Chdir(dir); err != nil {
 		log.Fatal(err)
+	}
+
+	if os.Getenv("TMUX") != "" {
+		if err := termimg.EnableTmuxPassthrough(); err != nil {
+			log.Printf("warning: %v", err)
+		}
 	}
 
 	p := tea.NewProgram(initialModel(), tea.WithAltScreen())

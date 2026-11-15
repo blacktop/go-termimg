@@ -14,6 +14,12 @@ import (
 )
 
 func main() {
+	if os.Getenv("TMUX") != "" {
+		if err := termimg.EnableTmuxPassthrough(); err != nil {
+			log.Printf("warning: %v", err)
+		}
+	}
+
 	if len(os.Args) > 1 {
 		// If a file is provided, render it
 		renderFile(os.Args[1])

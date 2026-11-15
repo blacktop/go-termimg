@@ -8,8 +8,10 @@ import (
 	"image/jpeg"
 	"image/png"
 	"io"
+	"math"
 	"os"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 
@@ -236,42 +238,61 @@ func DetectITerm2FromEnvironment() bool {
 	return false
 }
 
-// GetITerm2CellSize uses OSC 1337 ReportCellSize to get font dimensions
-// Returns width, height, scale, and whether the query succeeded
+// GetITerm2CellSize uses OSC 1337 ReportCellSize to get font dimensions.
+// Returns width and height in points, the pixels-per-point scale, and whether
+// the query succeeded.
 func GetITerm2CellSize() (float64, float64, float64, bool) {
-	// Use the generic query with a custom parser
 	var width, height, scale float64
 	// Send ReportCellSize query: ESC ] 1337 ; ReportCellSize BEL
 	query := "\x1b]1337;ReportCellSize\x07"
 
 	validator := func(response string) bool {
-		// iTerm2 responds with OSC 1337;ReportCellSize=width;height;scale
-		if strings.Contains(response, "1337") && strings.Contains(response, "ReportCellSize=") {
-			// Parse the response
-			parts := strings.Split(response, "ReportCellSize=")
-			if len(parts) >= 2 {
-				// Get the value part (might have trailing escape sequences)
-				valuePart := parts[1]
-				// Find the end of the values (before any escape sequence)
-				if idx := strings.IndexAny(valuePart, "\x1b\x07"); idx > 0 {
-					valuePart = valuePart[:idx]
-				}
-
-				// Parse width;height;scale
-				values := strings.Split(valuePart, ";")
-				if len(values) >= 3 {
-					fmt.Sscanf(values[0], "%f", &width)
-					fmt.Sscanf(values[1], "%f", &height)
-					fmt.Sscanf(values[2], "%f", &scale)
-					return true
-				}
-			}
-		}
-		return false
+		var ok bool
+		width, height, scale, ok = parseITerm2CellSize(response)
+		return ok
 	}
 
 	success := queryITerm2(query, validator)
 	return width, height, scale, success
+}
+
+// iterm2CellSizeInPixels converts a cell size in points to pixels. iTerm2
+// lays out an inline image sized in px as px / (points * scale) cells.
+func iterm2CellSizeInPixels(width, height, scale float64) (int, int) {
+	return int(math.Round(width * scale)), int(math.Round(height * scale))
+}
+
+// parseITerm2CellSize parses an OSC 1337 ReportCellSize reply. iTerm2 reports
+// height before width: ReportCellSize=height;width[;scale]. Older versions
+// omit scale, which is then reported as 1.
+func parseITerm2CellSize(response string) (width, height, scale float64, ok bool) {
+	_, valuePart, found := strings.Cut(response, "1337;ReportCellSize=")
+	if !found {
+		return 0, 0, 0, false
+	}
+	// Without the terminator the reply may be cut short, which would drop the
+	// scale or truncate a number.
+	end := strings.IndexAny(valuePart, "\x1b\x07")
+	if end < 0 {
+		return 0, 0, 0, false
+	}
+	valuePart = valuePart[:end]
+
+	values := strings.Split(valuePart, ";")
+	if len(values) != 2 && len(values) != 3 {
+		return 0, 0, 0, false
+	}
+
+	parsed := []float64{0, 0, 1}
+	for i, value := range values {
+		number, err := strconv.ParseFloat(value, 64)
+		if err != nil || math.IsNaN(number) || math.IsInf(number, 0) || number <= 0 {
+			return 0, 0, 0, false
+		}
+		parsed[i] = number
+	}
+
+	return parsed[1], parsed[0], parsed[2], true
 }
 
 func GetITerm2Variable(variable string) (string, bool) {

@@ -79,12 +79,18 @@ Protocol Detection:
 
 Tmux Support:
 
-	// Force tmux mode for testing
-	termimg.ForceTmux(true)
+	// Escape sequences are wrapped for tmux passthrough automatically, but
+	// tmux drops them unless allow-passthrough is on. Either set it in
+	// tmux.conf or enable it for the current pane:
+	if err := termimg.EnableTmuxPassthrough(); err != nil {
+	    log.Printf("images will not display in tmux: %v", err)
+	}
 
-	// Graphics protocols automatically work in tmux via passthrough
 	img, _ := termimg.Open("image.png")
-	img.Print() // Automatically uses tmux passthrough when needed
+	img.Print()
+
+	// Force passthrough wrapping when tmux is not detected
+	termimg.ForceTmux(true)
 
 TUI Integration:
 

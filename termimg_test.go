@@ -373,3 +373,60 @@ func BenchmarkOpenAndRender(b *testing.B) {
 		_, _ = termImg.Protocol(Halfblocks).Render()
 	}
 }
+
+func TestProtocolKeepsRendererWhenUnchanged(t *testing.T) {
+	withoutTmux(t)
+
+	img := New(createAPITestImage(16, 16)).Protocol(Kitty).Width(2).Height(1)
+	_, err := img.Render()
+	require.NoError(t, err)
+	rendered, err := img.GetRenderer()
+	require.NoError(t, err)
+
+	same, err := img.Protocol(Kitty).GetRenderer()
+	require.NoError(t, err)
+	assert.Same(t, rendered, same, "re-selecting the protocol must keep the renderer that knows the last image")
+
+	kittyRenderer, ok := same.(*KittyRenderer)
+	require.True(t, ok)
+	assert.Equal(t, fmt.Sprintf("\x1b_Ga=d,d=i,i=%d\x1b\\", kittyRenderer.GetLastImageID()),
+		kittyRenderer.clearSequence(ClearOptions{}))
+
+	changed, err := img.Protocol(Halfblocks).GetRenderer()
+	require.NoError(t, err)
+	assert.NotSame(t, rendered, changed, "a different protocol needs its own renderer")
+}
+
+func TestAutoRendererFollowsFeatureCacheInvalidation(t *testing.T) {
+	t.Cleanup(ClearFeatureCache)
+
+	t.Setenv("TERMIMG_BYPASS_DETECTION", "halfblocks")
+	ClearFeatureCache()
+	img := New(createAPITestImage(4, 4))
+	fallback, err := img.GetRenderer()
+	require.NoError(t, err)
+	require.Equal(t, Halfblocks, fallback.Protocol())
+
+	t.Setenv("TERMIMG_BYPASS_DETECTION", "kitty")
+	stale, err := img.GetRenderer()
+	require.NoError(t, err)
+	assert.Same(t, fallback, stale, "detection is cached until it is invalidated")
+
+	ClearFeatureCache()
+	upgraded, err := img.GetRenderer()
+	require.NoError(t, err)
+	require.Equal(t, Kitty, upgraded.Protocol(), "Auto must re-resolve after invalidation")
+
+	ClearFeatureCache()
+	kept, err := img.GetRenderer()
+	require.NoError(t, err)
+	assert.Same(t, upgraded, kept, "an unchanged answer keeps the renderer and its state")
+
+	explicit := New(createAPITestImage(4, 4)).Protocol(Halfblocks)
+	chosen, err := explicit.GetRenderer()
+	require.NoError(t, err)
+	ClearFeatureCache()
+	afterClear, err := explicit.GetRenderer()
+	require.NoError(t, err)
+	assert.Same(t, chosen, afterClear, "an explicit protocol is not re-resolved")
+}

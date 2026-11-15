@@ -187,7 +187,7 @@ func resizeImage(img image.Image, opts RenderOptions) image.Image {
 			scaledH := int(float64(srcH) * ratio)
 
 			// First scale the image
-			img = ResizeImage(img, uint(scaledW), uint(scaledH), opts.Path)
+			img = ResizeImage(img, uint(scaledW), uint(scaledH), opts.resizeCacheKey)
 
 			// Then crop to exact target dimensions if needed
 			if scaledW > targetW || scaledH > targetH {
@@ -210,7 +210,7 @@ func resizeImage(img image.Image, opts RenderOptions) image.Image {
 
 	// Only resize if we have valid target dimensions
 	if targetW > 0 && targetH > 0 {
-		return ResizeImage(img, uint(targetW), uint(targetH), opts.Path)
+		return ResizeImage(img, uint(targetW), uint(targetH), opts.resizeCacheKey)
 	}
 
 	return img

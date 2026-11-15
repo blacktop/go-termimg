@@ -1,17 +1,15 @@
 package termimg
 
 import (
+	"fmt"
 	"os"
 	"os/exec"
 	"strings"
 	"sync"
+	"sync/atomic"
 )
 
-// Global cache for tmux passthrough enablement
-var (
-	tmuxPassthroughEnabled bool
-	tmuxPassthroughOnce    sync.Once
-)
+var tmuxPassthroughEnabled atomic.Bool
 
 // Global variable to force tmux mode
 var (
@@ -19,16 +17,13 @@ var (
 	forceTmuxMutex sync.RWMutex
 )
 
-// ForceTmux sets the global flag to force tmux passthrough mode
+// ForceTmux sets the global flag to force tmux passthrough wrapping of
+// escape sequences. It does not change any tmux option; see
+// EnableTmuxPassthrough.
 func ForceTmux(force bool) {
 	forceTmuxMutex.Lock()
 	defer forceTmuxMutex.Unlock()
 	forceTmux = force
-
-	// Enable tmux passthrough when forcing tmux mode
-	if force {
-		enableTmuxPassthrough()
-	}
 }
 
 // IsTmuxForced returns whether tmux mode is being forced
@@ -49,27 +44,34 @@ func inTmux() bool {
 	return os.Getenv("TMUX") != "" || os.Getenv("TERM_PROGRAM") == "tmux"
 }
 
-// enableTmuxPassthrough enables tmux passthrough for graphics protocols
-// required for graphics protocols to work properly in tmux
-func enableTmuxPassthrough() {
-	tmuxPassthroughOnce.Do(func() {
-		// -p flag sets the option for the current pane only
-		cmd := exec.Command("tmux", "set", "-p", "allow-passthrough", "on")
-
-		// silence outputs
-		cmd.Stdin = nil
-		cmd.Stdout = nil
-		cmd.Stderr = nil
-
-		if err := cmd.Run(); err == nil {
-			tmuxPassthroughEnabled = true
-		}
-	})
+// EnableTmuxPassthrough turns on tmux's allow-passthrough option for the
+// current pane by running `tmux set -p allow-passthrough on`. Graphics
+// protocols need that option to reach the outer terminal. tmux leaves it off
+// by default, so this package never changes it implicitly: call this from an
+// application that wants images to work in tmux without user configuration.
+// Terminal queries need passthrough as well, so a successful call discards
+// cached detection results and the next query runs again.
+func EnableTmuxPassthrough() error {
+	output, err := exec.Command("tmux", "set", "-p", "allow-passthrough", "on").CombinedOutput()
+	if err != nil && !tmuxLacksPassthroughOption(string(output)) {
+		return fmt.Errorf("failed to enable tmux allow-passthrough for the current pane: %w: %s",
+			err, strings.TrimSpace(string(output)))
+	}
+	tmuxPassthroughEnabled.Store(true)
+	ClearFeatureCache()
+	return nil
 }
 
-// IsTmuxPassthroughEnabled returns whether tmux passthrough was successfully enabled
+// tmuxLacksPassthroughOption reports whether tmux rejected allow-passthrough
+// as an option it does not have. tmux before 3.3 has no such option and
+// always passes sequences through, so there is nothing to enable.
+func tmuxLacksPassthroughOption(output string) bool {
+	return strings.Contains(output, "option: allow-passthrough")
+}
+
+// IsTmuxPassthroughEnabled returns whether EnableTmuxPassthrough has succeeded
 func IsTmuxPassthroughEnabled() bool {
-	return tmuxPassthroughEnabled
+	return tmuxPassthroughEnabled.Load()
 }
 
 // wrapTmuxPassthrough wraps an escape sequence for tmux passthrough if needed

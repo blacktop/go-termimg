@@ -4,11 +4,16 @@ import (
 	"fmt"
 	"image"
 	"image/color"
+	"image/draw"
+	"image/png"
+	"os"
+	"path/filepath"
 	"runtime"
 	"sync"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 )
 
 func createTestImage(width, height int) image.Image {
@@ -441,4 +446,58 @@ func TestMemoryUsage(t *testing.T) {
 	// Clear cache and force GC
 	ClearResizeCache()
 	runtime.GC()
+}
+
+func TestResizeImageDoesNotShareCacheBetweenInMemoryImages(t *testing.T) {
+	ClearResizeCache()
+
+	solid := func(c color.RGBA) image.Image {
+		img := image.NewRGBA(image.Rect(0, 0, 64, 64))
+		draw.Draw(img, img.Bounds(), image.NewUniform(c), image.Point{}, draw.Src)
+		return img
+	}
+	red := color.RGBA{R: 255, A: 255}
+	blue := color.RGBA{B: 255, A: 255}
+
+	resizedRed := ResizeImage(solid(red), 16, 16, "")
+	resizedBlue := ResizeImage(solid(blue), 16, 16, "")
+
+	assert.Equal(t, red, color.RGBAModel.Convert(resizedRed.At(0, 0)))
+	assert.Equal(t, blue, color.RGBAModel.Convert(resizedBlue.At(0, 0)))
+}
+
+func TestResizeCacheIsBoundToDecodedSourceNotFilePath(t *testing.T) {
+	ClearResizeCache()
+
+	path := filepath.Join(t.TempDir(), "image.png")
+	writeSolidPNG := func(c color.RGBA) {
+		img := image.NewRGBA(image.Rect(0, 0, 64, 64))
+		draw.Draw(img, img.Bounds(), image.NewUniform(c), image.Point{}, draw.Src)
+		file, err := os.Create(path)
+		require.NoError(t, err)
+		require.NoError(t, png.Encode(file, img))
+		require.NoError(t, file.Close())
+	}
+	resized := func(img *Image) color.Color {
+		opts := img.WidthPixels(16).HeightPixels(16).buildRenderOptions()
+		return color.RGBAModel.Convert(resizeImage(img.Source, opts).At(0, 0))
+	}
+	red := color.RGBA{R: 255, A: 255}
+	blue := color.RGBA{B: 255, A: 255}
+
+	writeSolidPNG(red)
+	oldImage, err := Open(path)
+	require.NoError(t, err)
+
+	writeSolidPNG(blue)
+	newImage, err := Open(path)
+	require.NoError(t, err)
+
+	assert.Equal(t, red, resized(oldImage), "image decoded before the rewrite keeps its pixels")
+	assert.Equal(t, blue, resized(newImage),
+		"image decoded after the rewrite must not reuse the old image's cache entry")
+
+	opts := newImage.buildRenderOptions()
+	assert.Same(t, resizeImage(newImage.Source, opts), resizeImage(newImage.Source, opts),
+		"re-rendering the same decoded image should hit the cache")
 }

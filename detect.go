@@ -6,6 +6,7 @@ import (
 	"os"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/blacktop/go-termimg/pkg/csi"
@@ -117,6 +118,10 @@ var (
 	cachedFeatures *TerminalFeatures
 	featuresCached bool
 )
+
+// featureGeneration counts feature-cache invalidations, so an Image can tell
+// that the protocol it resolved for Auto may no longer be the detected one.
+var featureGeneration atomic.Uint64
 
 // Cached environment checks
 var (
@@ -245,11 +250,6 @@ func QueryTerminalFeatures() *TerminalFeatures {
 		TermProgram: os.Getenv("TERM_PROGRAM"),
 		IsTmux:      cachedInTmux(),
 		IsScreen:    cachedInScreen(),
-	}
-
-	// Enable tmux passthrough if needed
-	if features.IsTmux {
-		enableTmuxPassthrough()
 	}
 
 	// Detect protocols in parallel
@@ -488,10 +488,12 @@ func (tf *TerminalFeatures) detectFeaturesFromQueries() error {
 func (tf *TerminalFeatures) GetTerminalFontSize() (width, height int, err error) {
 	switch {
 	case tf.ITerm2Graphics:
-		// Use iTerm2's ReportCellSize
-		w, h, _, ok := GetITerm2CellSize()
+		// ReportCellSize is in points. iTerm2 sizes inline images given in
+		// px as px / (points * scale) cells, so report the cell in pixels.
+		w, h, scale, ok := GetITerm2CellSize()
 		if ok {
-			return int(w), int(h), nil
+			pixelW, pixelH := iterm2CellSizeInPixels(w, h, scale)
+			return pixelW, pixelH, nil
 		}
 
 	case tf.KittyGraphics:
@@ -604,6 +606,7 @@ func isInteractiveTerminal() bool {
 
 // ClearFeatureCache clears the cached terminal features (mainly for testing)
 func ClearFeatureCache() {
+	featureGeneration.Add(1)
 	featuresCached = false
 	cachedFeatures = nil
 	ClearEnvironmentCache()

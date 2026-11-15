@@ -100,6 +100,17 @@ var rootCmd = &cobra.Command{
 			log.SetLevel(log.DebugLevel)
 		}
 
+		// Detection queries are wrapped for tmux passthrough too, so set up
+		// tmux before anything queries the terminal.
+		if tmuxMode {
+			termimg.ForceTmux(true)
+		}
+		if tmuxMode || os.Getenv("TMUX") != "" {
+			if err := termimg.EnableTmuxPassthrough(); err != nil {
+				fmt.Fprintf(os.Stderr, "warning: %v\n", err)
+			}
+		}
+
 		if detectOnly {
 			showDetectionInfo()
 			return nil
@@ -192,10 +203,6 @@ var rootCmd = &cobra.Command{
 		if showUnicode {
 			// Real Unicode mode: transmit + virtual placement + placeholders.
 			img = img.Protocol(termimg.Kitty).UseUnicode(true)
-		}
-
-		if tmuxMode {
-			termimg.ForceTmux(true)
 		}
 
 		if clear {
