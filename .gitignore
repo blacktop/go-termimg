@@ -26,7 +26,8 @@ go.work.sum
 
 # misc
 test/
-imgcat
+/imgcat
+/cmd/imgcat/imgcat
 
 # AI
 .claude/
