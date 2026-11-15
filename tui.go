@@ -85,7 +85,8 @@ func (w *ImageWidget) SetSizeWithCorrection(width, height int) *ImageWidget {
 	cellWidth, cellHeight := 1, 2 // fallback to common ratio
 
 	// Calculate aspect ratios
-	imageAspectRatio := float64(w.image.Bounds.Dx()) / float64(w.image.Bounds.Dy())
+	bounds := w.image.currentBounds()
+	imageAspectRatio := float64(bounds.Dx()) / float64(bounds.Dy())
 	widgetAspectRatio := (float64(width) * float64(cellWidth)) / (float64(height) * float64(cellHeight))
 
 	newWidth := width
@@ -216,7 +217,8 @@ func (w *ImageWidget) render() (string, error) {
 	return output, nil
 }
 
-// Update forces the widget to re-render on next Render() call
+// Update forces the widget to re-render on next Render() call. Call it after
+// the Image's pixels or Source change; see Image.Source.
 func (w *ImageWidget) Update() {
 	w.needsUpdate = true
 }

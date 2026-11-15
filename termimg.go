@@ -8,6 +8,7 @@ import (
 	_ "image/png"
 	"io"
 	"os"
+	"reflect"
 	"sync/atomic"
 )
 
@@ -18,6 +19,19 @@ const (
 
 // Image represents a terminal image with a fluent API for configuration
 type Image struct {
+	// Source holds the pixels to render. The package caches work derived
+	// from it and cannot see every change:
+	//
+	//   - Replacing Source turns off resize caching for this Image. Layout
+	//     uses the new image's size; the Bounds field catches up on the
+	//     next render.
+	//   - Changing the pixels of Source in place is not detected. Call
+	//     ClearResizeCache afterwards.
+	//
+	// Either way a widget showing this Image keeps the output it already
+	// rendered: call Update on an ImageWidget, and create a new
+	// StatefulImageWidget (and AsyncRenderWorker, which copies the Image when
+	// it is created).
 	Source image.Image
 	Bounds image.Rectangle
 	reader io.Reader
@@ -46,7 +60,10 @@ type Image struct {
 
 	// Identity of the pixels this Image decoded itself, used to key the
 	// resize cache. Zero for caller-supplied images, which may be mutated.
-	sourceID uint64
+	// decodedSource is the image that identity belongs to; once Source no
+	// longer holds it, the identity does not describe what is rendered.
+	sourceID      uint64
+	decodedSource image.Image
 }
 
 var lastSourceID atomic.Uint64
@@ -148,12 +165,13 @@ func Open(path string) (*Image, error) {
 		return nil, err
 	}
 	return &Image{
-		Source:    img,
-		Bounds:    img.Bounds(),
-		path:      path,
-		protocol:  Auto,
-		scaleMode: ScaleAuto,
-		sourceID:  lastSourceID.Add(1),
+		Source:        img,
+		Bounds:        img.Bounds(),
+		path:          path,
+		protocol:      Auto,
+		scaleMode:     ScaleAuto,
+		sourceID:      lastSourceID.Add(1),
+		decodedSource: img,
 	}, nil
 }
 
@@ -167,12 +185,13 @@ func From(r io.Reader) (*Image, error) {
 		return nil, fmt.Errorf("failed to decode image: %w", err)
 	}
 	return &Image{
-		Source:    img,
-		Bounds:    img.Bounds(),
-		reader:    r,
-		protocol:  Auto,
-		scaleMode: ScaleAuto,
-		sourceID:  lastSourceID.Add(1),
+		Source:        img,
+		Bounds:        img.Bounds(),
+		reader:        r,
+		protocol:      Auto,
+		scaleMode:     ScaleAuto,
+		sourceID:      lastSourceID.Add(1),
+		decodedSource: img,
 	}, nil
 }
 
@@ -415,6 +434,7 @@ func loadImage(path string) (image.Image, error) {
 
 func (i *Image) loadImage() (image.Image, error) {
 	if i.Source != nil {
+		i.Bounds = i.Source.Bounds()
 		return i.Source, nil
 	}
 
@@ -426,6 +446,7 @@ func (i *Image) loadImage() (image.Image, error) {
 		i.Source = img
 		i.Bounds = img.Bounds()
 		i.sourceID = lastSourceID.Add(1)
+		i.decodedSource = img
 		return img, nil
 	}
 
@@ -438,6 +459,7 @@ func (i *Image) loadImage() (image.Image, error) {
 		i.Source = img
 		i.Bounds = img.Bounds()
 		i.sourceID = lastSourceID.Add(1)
+		i.decodedSource = img
 		return img, nil
 	}
 
@@ -469,6 +491,29 @@ func (i *Image) getRenderer() (Renderer, error) {
 	return renderer, nil
 }
 
+// currentBounds returns the bounds of the pixels that will be rendered. The
+// Bounds field is set when the Image is created and goes stale if Source is
+// replaced.
+func (i *Image) currentBounds() image.Rectangle {
+	if i.Source != nil {
+		return i.Source.Bounds()
+	}
+	return i.Bounds
+}
+
+// sameImage reports whether a and b are the same image value. Images of a
+// type that cannot be compared are never the same.
+func sameImage(a, b image.Image) bool {
+	if a == nil || b == nil {
+		return false
+	}
+	imageType := reflect.TypeOf(a)
+	if imageType != reflect.TypeOf(b) || !imageType.Comparable() {
+		return false
+	}
+	return a == b
+}
+
 // buildRenderOptions creates RenderOptions from the Image configuration
 func (i *Image) buildRenderOptions() RenderOptions {
 	opts := RenderOptions{
@@ -484,7 +529,7 @@ func (i *Image) buildRenderOptions() RenderOptions {
 		DitherMode:   i.ditherMode,
 		features:     knownTerminalFeatures(),
 	}
-	if i.sourceID != 0 {
+	if i.sourceID != 0 && sameImage(i.Source, i.decodedSource) {
 		opts.resizeCacheKey = fmt.Sprintf("%s#%d", i.path, i.sourceID)
 	}
 

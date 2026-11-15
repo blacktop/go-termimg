@@ -158,7 +158,9 @@ func (rc *ResizeCache) evictLRU() {
 	delete(rc.cache, lruKey)
 }
 
-// ClearResizeCache clears the resize cache to free memory
+// ClearResizeCache clears the resize cache. Call it to free memory, or after
+// changing the pixels of an Image's Source in place so they are resized again.
+// It does not refresh output a widget has already rendered; see Image.Source.
 func ClearResizeCache() {
 	globalResizeCache.mutex.Lock()
 	globalResizeCache.cache = make(map[string]*cacheEntry)

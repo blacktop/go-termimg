@@ -240,7 +240,8 @@ func (w *StatefulImageWidget) RenderInto(width, height int) RenderOutcome {
 		return RenderOutcome{Err: fmt.Errorf("no image configured")}
 	}
 
-	targetW, targetH := targetSize(width, height, w.image.Bounds.Dx(), w.image.Bounds.Dy(), w.scaleMode)
+	bounds := w.image.currentBounds()
+	targetW, targetH := targetSize(width, height, bounds.Dx(), bounds.Dy(), w.scaleMode)
 	if targetW < w.minWidth || targetH < w.minHeight {
 		return RenderOutcome{Skipped: true, Width: targetW, Height: targetH}
 	}

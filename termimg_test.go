@@ -430,3 +430,32 @@ func TestAutoRendererFollowsFeatureCacheInvalidation(t *testing.T) {
 	require.NoError(t, err)
 	assert.Same(t, chosen, afterClear, "an explicit protocol is not re-resolved")
 }
+
+func TestLayoutFollowsAReplacedSource(t *testing.T) {
+	t.Setenv("TERMIMG_BYPASS_DETECTION", "halfblocks")
+	ClearFeatureCache()
+	t.Cleanup(ClearFeatureCache)
+
+	img := New(image.NewRGBA(image.Rect(0, 0, 8, 8)))
+	img.Source = image.NewRGBA(image.Rect(0, 0, 80, 8))
+
+	outcome := NewStatefulImageWidget(img).RenderInto(10, 10)
+	if outcome.Err != nil {
+		t.Fatalf("render failed: %v", outcome.Err)
+	}
+	if outcome.Width != 10 || outcome.Height != 1 {
+		t.Errorf("target is %dx%d, want 10x1 for an 80x8 source", outcome.Width, outcome.Height)
+	}
+
+	_, height := NewImageWidget(img).SetSizeWithCorrection(10, 10).GetSize()
+	if height >= 5 {
+		t.Errorf("corrected height is %d, the square image's value; want the wide image's", height)
+	}
+
+	if _, err := img.Render(); err != nil {
+		t.Fatalf("render failed: %v", err)
+	}
+	if img.Bounds != image.Rect(0, 0, 80, 8) {
+		t.Errorf("Bounds is %v after a render, want the replaced source's bounds", img.Bounds)
+	}
+}

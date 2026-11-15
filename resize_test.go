@@ -501,3 +501,57 @@ func TestResizeCacheIsBoundToDecodedSourceNotFilePath(t *testing.T) {
 	assert.Same(t, resizeImage(newImage.Source, opts), resizeImage(newImage.Source, opts),
 		"re-rendering the same decoded image should hit the cache")
 }
+
+func TestReplacingSourceDisablesResizeCaching(t *testing.T) {
+	ClearResizeCache()
+
+	path := filepath.Join(t.TempDir(), "image.png")
+	red := color.RGBA{R: 255, A: 255}
+	blue := color.RGBA{B: 255, A: 255}
+	solid := func(c color.RGBA) *image.RGBA {
+		img := image.NewRGBA(image.Rect(0, 0, 64, 64))
+		draw.Draw(img, img.Bounds(), image.NewUniform(c), image.Point{}, draw.Src)
+		return img
+	}
+	file, err := os.Create(path)
+	require.NoError(t, err)
+	require.NoError(t, png.Encode(file, solid(red)))
+	require.NoError(t, file.Close())
+
+	img, err := Open(path)
+	require.NoError(t, err)
+	img.WidthPixels(16).HeightPixels(16)
+	resized := func() image.Image {
+		return resizeImage(img.Source, img.buildRenderOptions())
+	}
+
+	require.Equal(t, red, color.RGBAModel.Convert(resized().At(0, 0)))
+	require.Same(t, resized(), resized(), "the decoded source is cached")
+
+	img.Source = solid(blue)
+	assert.Equal(t, blue, color.RGBAModel.Convert(resized().At(0, 0)),
+		"a replaced Source must not be served the decoded image's cached resize")
+	assert.NotSame(t, resized(), resized(), "a replaced Source is not cached")
+}
+
+func TestSameImageRejectsUncomparableTypes(t *testing.T) {
+	pixels := image.NewRGBA(image.Rect(0, 0, 1, 1))
+	assert.True(t, sameImage(pixels, pixels))
+	assert.False(t, sameImage(pixels, image.NewRGBA(image.Rect(0, 0, 1, 1))))
+	assert.False(t, sameImage(pixels, nil))
+	assert.False(t, sameImage(nil, nil))
+
+	uncomparable := sliceBackedImage{pixels: []color.RGBA{{}}}
+	assert.False(t, sameImage(uncomparable, uncomparable), "comparing these would panic")
+}
+
+// sliceBackedImage is an image.Image whose type cannot be compared with ==.
+type sliceBackedImage struct {
+	pixels []color.RGBA
+}
+
+func (sliceBackedImage) ColorModel() color.Model { return color.RGBAModel }
+func (sliceBackedImage) Bounds() image.Rectangle { return image.Rect(0, 0, 1, 1) }
+func (i sliceBackedImage) At(int, int) color.Color {
+	return i.pixels[0]
+}
